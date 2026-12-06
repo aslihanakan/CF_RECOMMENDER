@@ -1,0 +1,10 @@
+pandas
+numpy
+scipy
+scikit-learn
+matplotlib
+tqdm
+jupyter
+implicit
+joblib
+psutil
