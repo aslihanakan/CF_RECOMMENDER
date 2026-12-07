@@ -1,0 +1,13 @@
+n_games,model,hr10,ndcg10
+3,Popularity,0.546,0.3335
+3,Item-kNN pw=0.01,0.609,0.4175
+3,Content-Based,0.4192,0.2487
+3,Item-kNN+CB (alpha=0.7),0.6512,0.4405
+4,Popularity,0.546,0.3335
+4,Item-kNN pw=0.01,0.6234,0.4321
+4,Content-Based,0.4532,0.2691
+4,Item-kNN+CB (alpha=0.7),0.6622,0.4535
+5,Popularity,0.546,0.3335
+5,Item-kNN pw=0.01,0.6376,0.4467
+5,Content-Based,0.4686,0.2833
+5,Item-kNN+CB (alpha=0.7),0.6726,0.4686

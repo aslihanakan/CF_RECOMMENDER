@@ -1,0 +1,4 @@
+model,unique_items,coverage_pct,share_top100_pct
+kNN pw=0.01 (çapraz kontrol),4272,16.68,62.7
+CB,16006,62.5,1.05
+CB dedupe=True,16148,63.05,1.1
