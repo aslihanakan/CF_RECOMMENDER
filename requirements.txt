@@ -6,3 +6,5 @@ matplotlib
 tqdm
 jupyter
 implicit
+joblib
+psutil

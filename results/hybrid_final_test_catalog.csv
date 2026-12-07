@@ -1,0 +1,7 @@
+model,catalog_n_users,catalog_unique_items,catalog_coverage_at_10_pct
+Popularity,10000,16,0.06247559547
+Item-kNN,10000,4235,16.53650918
+ALS,10000,2092,8.168684108
+Content-Based,10000,16065,62.72940258
+Item-kNN + CB,10000,10399,40.60523233
+ALS + CB,10000,3496,13.65091761

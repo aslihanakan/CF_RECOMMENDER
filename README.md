@@ -1,8 +1,8 @@
-# cf_recommender — Amazon Reviews 2023 (Video Games) İşbirlikçi Filtreleme (CF) Katmanı
+# cf_recommender — Amazon Reviews 2023 (Video Games) Öneri Modelleri
 
 ## 1. Proje Özeti ve Klasör Yapısı
 
-Bu proje, **Amazon Reviews 2023 (Video Games)** veri seti üzerinde çalışan hibrit oyun öneri sisteminin **Collaborative Filtering (CF)** katmanını içerir. Temel (Popularity) ve komşuluk tabanlı (**Item-kNN**) modellerin eğitimini, sızıntısız değerlendirme protokolünü (`evaluate`), bilinen ürün filtrelemesini (`seen_matrix` / `apply_exclude_seen`) ve **Content-Based (CB)** model ile entegrasyonu sağlayan modelden bağımsız ortak sözleşme adaptörünü (`ContractAdapter`) kapsar.
+Bu proje **Amazon Reviews 2023 (Video Games)** veri seti için Popularity, Item-kNN, Implicit ALS ve Content-Based (CB) modellerini içerir. `ContractAdapter` ve `CBContractAdapter` ortak skor sözleşmesini uygular. Mevcut Item-kNN + CB hibrit ön izlemesi ve ilk backend sürümü de projede yer alır. [ALS teknik notları](docs/mf_notes.md) ve [backend dokümantasyonu](README_BACKEND.md) ilgili kullanım ayrıntılarını içerir.
 
 ### Klasör Yapısı
 
@@ -22,35 +22,55 @@ cf_recommender/
 │   ├── evaluation.py                  # Standart değerlendirme (HR@10, NDCG@10, Prec@10, Rec@10, Cov@10)
 │   ├── filtering.py                   # Girdi doğrulama ve bilinen ürünleri çıkarma (apply_exclude_seen)
 │   ├── contract.py                    # Hibrit entegrasyon için ortak sözleşme adaptörü (ContractAdapter)
-│   ├── recommend.py                   # Yardımcı öneri arayüzü
+│   ├── contract_cb.py                 # Content-Based sözleşme adaptörü (CBContractAdapter)
+│   ├── recommend.py                   # Item-kNN veya ALS + CB için ortak hibrit skorlayıcı
+│   ├── service.py                     # Mevcut Item-kNN + CB öneri servisi
+│   ├── item_types.py                  # Servisin kullandığı ürün türü sınıflandırması
 │   └── models/
 │       ├── __init__.py
 │       ├── popularity.py              # Popülerlik baseline modeli (PopularityModel)
 │       ├── item_knn.py                # Kosinüs + Shrinkage Item-kNN modeli (ItemKNNModel)
-│       └── mf.py                      # Matrix Factorization modülü
+│       ├── mf.py                      # Implicit ALS Matrix Factorization (ALSModel)
+│       └── content_based.py           # TF-IDF ve kosinüs tabanlı model
+├── api/                               # Mevcut FastAPI sarmalayıcısı
 ├── saved_models/                      # Eğitilmiş model ağırlıkları (.gitignore ile hariç tutulur)
 │   ├── popularity.pkl                 # Kayıtlı PopularityModel
-│   └── itemknn/                       # Kayıtlı en iyi ItemKNNModel (W.npz, R.npz, params.json)
+│   ├── itemknn/                       # Kayıtlı en iyi ItemKNNModel (W.npz, R.npz, params.json)
+│   ├── mf/                            # ALS kullanıcı ve ürün faktörleri, R.npz, params.json
+│   └── content_based/                 # Yerelde üretilen CB model dosyaları
 ├── results/                           # Değerlendirme ve arama sonuçları
 │   ├── popularity_activity_val.csv
 │   ├── popularity_activity_test.csv
 │   ├── itemknn_val_grid_stage1.csv
 │   ├── itemknn_val_grid_stage2.csv
 │   ├── itemknn_activity_val.csv
-│   └── adapter_val_check.json         # ContractAdapter tüm validation regresyon ve performans raporu
+│   ├── adapter_val_check.json         # ContractAdapter validation regresyon ve performans raporu
+│   ├── mf_val_main_comparison.csv     # CF modellerinin validation karşılaştırması
+│   ├── hybrid_preview_val.csv         # Item-kNN + CB validation ağırlık taraması
+│   └── cb_*_val.csv                   # CB kapsam, popülerlik ve tercih formu analizleri
 ├── notebooks/                         # Deney ve analiz defterleri
 │   ├── 01_baseline.ipynb
 │   ├── 02_item_based_cf.ipynb
+│   ├── 02b_cf_analysis.ipynb
+│   ├── 03_mf.ipynb
 │   ├── 03_matrix_factorization.ipynb
 │   └── 04_comparison_examples.ipynb
 ├── tests/                             # Doğrulama test betikleri (pytest gerektirmez)
 │   ├── test_exclude_seen.py           # seen_matrix, filtreleme ve sınır durum testleri (39 kontrol)
-│   └── test_contract.py               # ContractAdapter ortak sözleşme testleri (27 kontrol)
+│   ├── test_contract.py               # ContractAdapter ortak sözleşme testleri (27 kontrol)
+│   ├── test_mf_contract.py            # ALS sözleşme testleri
+│   ├── test_contract_cb.py            # CB modeli ve adaptör testleri
+│   ├── test_service.py                # Öneri servisi testleri
+│   └── test_api.py                    # FastAPI uç nokta testleri
 ├── scripts/                           # Doğrulama ve regresyon betikleri
 │   └── check_adapter_regression.py    # Tüm validation üzerinde adaptör regresyon, süre ve bellek ölçümü
 ├── examples/                          # Entegrasyon ve kullanım örnekleri
-│   └── contract_usage.py              # Taze süreçten model yükleme ve ContractAdapter kullanım örneği
+│   ├── contract_usage.py              # Kayıtlı Item-kNN ve ContractAdapter örneği
+│   ├── mf_usage.py                    # Kayıtlı ALS kullanım örneği
+│   ├── contract_usage_cb.py           # CB adaptörü ve mevcut hibrit örneği
+│   └── hybrid_usage.py                # Sabit hibrit ile iki öneri akışı
 ├── requirements.txt                   # Temel paket bağımlılıkları
+├── requirements-backend.txt           # API ve HTTP test bağımlılıkları
 └── README.md
 ```
 
@@ -152,7 +172,74 @@ Proje kök dizininden:
 
 ---
 
-## 6. Veri Denetimi Bulguları
+## 6. Content-Based ve Hibrit Ön İzleme
+
+`ContentBasedModel`, `items.csv` içindeki `text_for_tfidf` alanını `item_idx` sırasıyla okur. İngilizce durak sözcükleri elenir ve TF-IDF için unigram ve bigram, `max_features=50000`, `min_df=2`, `max_df=0.3` ve `sublinear_tf=True` kullanılır. Kullanıcı profili train beğenilerinden oluşturulur ve adaylar kosinüs benzerliğiyle skorlanır. `CBContractAdapter` ortak çıktı şemasını üretir ve geçerli adayların tamamında min-max uygular. Bilinmeyen veya profilsiz kullanıcı için Popularity kullanılır. Gösterim sırasında isteğe bağlı tekilleştirme, aynı `title_dup_group` değerini veya en az 0,7 TF-IDF kosinüs benzerliğini kullanır.
+
+`saved_models/` Git dışında tutulur. Yerel CSV bölünmeleri, `user_idx` ve `item_idx` eşlemeleri ile kayıtlı CF modellerinin train matrisleri doğrulandıktan sonra, CB dosyaları eksikse `python scripts/train_content_based.py` komutunu proje kökünden çalıştırın. Betik, train pozitif matrisi ve katalog metninden yalnızca `saved_models/content_based/` altında `tfidf_items.npz`, `profiles.npz`, `vectorizer.joblib`, `params.json` ve `dup_groups.npy` üretir. `examples/contract_usage_cb.py` örneğini bu dosyalar hazırken çalıştırın. Örnek, `params.json` yoksa kendi eğitimini başlatır.
+
+`vectorizer.joblib` Python 3.14.0, scikit-learn 1.9.1, joblib 1.6.0, NumPy 2.5.4 ve SciPy 1.18.1 ile yeniden üretildi ve aynı sürümlerle yeni bir süreçte yüklendi. Backend ortamında kayıtlı dosyayı yeniden kullanırken bu sürümleri eşleştirin. [scikit-learn model saklama dokümantasyonu](https://scikit-learn.org/stable/model_persistence.html)
+
+[Hibrit ön izleme](results/hybrid_preview_val.csv), 75.799 validation kullanıcısı üzerinde Item-kNN + CB karışım ağırlığını 0,1 adımlarla tarar. En yüksek HR@10 `alpha=0.7` için 0,6836, en yüksek NDCG@10 `alpha=0.6` için 0,4820. Mevcut servis `0.7` kullanır. Bu taramada `evaluate` train'de hiç görünmeyen ürünlere soğuk ürün cezası uygular. Yeni ortak validation deneyinin protokolü aşağıda açıklanmıştır. Hibrit karışım ağırlığı, ALS eğitimindeki `alpha` parametresinden ayrıdır.
+
+Kayıtlı CB modeliyle yapılan salt okunur kontrolde ham CB'nin HR@10 değeri 0,479993, adaptörünki 0,483331. NDCG@10 0,296757'den 0,298846'ya çıktı. Yalnızca train'de beğenisi olmayan 590 kullanıcının skorları Popularity ile değiştirildiğinde adaptörle aynı değerler elde edildi. Train'de beğenisi bulunan 75.209 kullanıcının hedef ürün sıraları değişmedi. Bu kontrol mevcut ön izleme protokolünün soğuk ürün cezasını ve eşitlik çözümünü kullandı.
+
+Ek sonuçlar [popülerlik kovaları](results/cb_popularity_buckets_val.csv), [tam katalog kapsamı](results/cb_full_catalog_coverage_val.csv), [tercih formu](results/cb_onboarding_val.csv) ve [örnek öneriler](results/example_recommendations_cb.md) dosyalarında yer alır. `scripts/check_cb_adapter.py` CB'yi tekrar eğitir ve `results/hybrid_preview_val.csv` üzerine yazar. Kayıtlı modeli doğrularken eğitim ve sonuç yazımı içermeyen kontrolleri kullanın.
+
+### Ortak hibrit skorlayıcı ve öneri arayüzü
+
+`src.recommend.HybridModel(cf_adapter, cb_adapter, alpha)` bir `ContractAdapter` (Item-kNN veya ALS) ve aynı veriyle oluşturulmuş bir `CBContractAdapter` alır. `score(users, candidates, mode="live", target_items=None)` ve `score_from_items(item_idxs, candidates)` çağrıları `user_idx`, `item_idx`, `score`, `cf_known` sütunlarını döndürür. Offline çağrıda `mode="offline"` ve hedef ürünler verilir. Aday kimlikleri, sırası ve CF maskesi iki çıktı arasında kontrol edilir.
+
+Adaptörler kullanıcı başına min-max uygular. CF, pozitif train etkileşimi bulunan adayları; CB, tüm geçerli adayları normalize eder. Hibrit, CF skoru kullanılabiliyorsa `alpha * CF + (1 - alpha) * CB` hesaplar ve diğer adaylarda CB skorunu korur. Bilinmeyen veya profilsiz kullanıcıda ve geçerli tercih kalmadığında Popularity kullanılır. Seçilen ürünler yalnızca CB ile skorlanabiliyorsa öneriler CB profilinden üretilir.
+
+Gülçin modeli başlangıçta bir kez yükleyip iki akışta da aynı nesneyi kullanabilir. Varsayılan `ALS + CB`, `alpha=0.8`. `cf_model="Item-kNN"` verilirse `Item-kNN + CB`, `alpha=0.6` yüklenir. Her iki ağırlık validation'da seçilip `FROZEN_HYBRID_WEIGHTS` içinde sabitlenmiştir.
+
+```python
+from src.recommend import load_recommender
+
+model = load_recommender(data_dir="data", models_dir="saved_models")
+existing_user = model.recommend_for_user(user_idx=5, k=5)
+preference_form = model.recommend_from_items(item_idxs=[0, 10, 25], k=5)
+```
+
+Her çağrı JSON'a çevrilebilir bir liste döndürür. Satır alanları `rank`, `item_idx`, `score` ve `cf_known`. `candidates` verilmezse tüm katalog skorlanır. Bilinen kullanıcının train geçmişi ve tercih formunda seçilen ürünler ilgili akıştan çıkarılır. Canlı skor eşitliklerinde küçük `item_idx` önce gelir. Ürün başlığı, görsel, tür filtreleme, tekilleştirme ve HTTP bağlantısı backend'in sunum katmanına aittir. Çalıştırılabilir örnek için `python examples/hybrid_usage.py` kullanın.
+
+### Ortak validation protokolü
+
+- 75.799 pozitif validation hedefi, kullanıcı başına 100 aday ve eşitlik çözümünde seed 42. Tüm modeller aynı aday sırasını kullanır. Saf CF, pozitif train etkileşimi olmayan adayları sıralamaz. CB ve hibritlerde genel soğuk ürün cezası uygulanmaz. Bu nedenle hibritin `alpha=1.0` satırında soğuk adayların CB skoru korunur.
+- Her CF modeli için 11 ağırlık, NDCG@10 ile seçilir. Eşitlikte HR@10 ve ardından daha küçük ağırlık kullanılır. Tam katalog kapsamı, tüm modellerde ortak 10.000 kişilik validation örnekleminde, train geçmişi elenerek ölçülür. `games_only` ve `dedupe` uygulanmaz. Bu kapsam, 100 aday içindeki Coverage@10'dan ayrı raporlanır.
+- Tercih formu, train'de en az beş beğenisi olan 5.000 validation kullanıcısıyla simüle edilir. Her kullanıcı için seed 42 ile seçilen aynı beş oyunun ilk 3, 4 ve 5'i bütün modellerde kullanılır. Hibrit ağırlıkları genel validation seçiminden alınır.
+
+En yüksek validation NDCG@10 değerini `ALS + CB`, `alpha=0.8` ile aldı (0,523587). Aynı protokolde saf ALS 0,505024, en iyi `Item-kNN + CB` ise `alpha=0.6` ile 0,481194 aldı. Bu seçim validation sonuçlarına dayanır. [Model karşılaştırması](results/hybrid_common_val_comparison.csv) · [Ağırlık taraması](results/hybrid_common_val_alpha.csv) · [Soğuk hedefler](results/hybrid_common_val_cold_items.csv) · [Tam katalog](results/hybrid_common_val_catalog.csv) · [Tercih formu](results/hybrid_common_val_onboarding.csv)
+
+`python scripts/run_hybrid_validation.py --output-dir <yeni-sonuc-klasoru>` kayıtlı modelleri kullanır ve mevcut sonuç dosyalarının üzerine yazmaz. `python tests/test_hybrid.py` eğitim gerektirmeyen hibrit, sıralama ve metrik kontrollerini çalıştırır.
+
+### Nihai test protokolü
+
+`scripts/run_hybrid_test.py` altı modeli aynı 74.021 pozitif test hedefi, kullanıcı başına 100 aday ve seed 42 ile değerlendirir. Validation'da seçilen ağırlıkları doğrudan kullanır. Aday havuzu kapsamı ve train geçmişi elenmiş tam katalog kapsamı farklı sütunlardadır. Tam katalog için test kullanıcılarından seed 42 ile ortak 10.000 kişilik örneklem alınır. Aktivite grupları, train'deki toplam etkileşim sayısına göre 3, 4–6 ve 7+ olarak tanımlanır. Train'de hiç görülmemiş ürünler ve train'de pozitif etkileşimi olmayan ürünler ayrı raporlanır. Mevcut dosyaları koruyarak tekrar çalıştırmak için yeni bir `--output-dir` verin.
+
+Nihai testte sabit `ALS + CB` (`alpha=0.8`) HR@10 **0,620729**, NDCG@10 **0,431101** ve tam katalog Coverage@10 **%13,65** elde etti. Aynı protokolde saf ALS için bu değerler **0,600938**, **0,417219** ve **%8,17**. Train'de pozitif etkileşimi bulunmayan 462 hedefte `Item-kNN + CB` en yüksek NDCG@10 değerine ulaştı (0,362816). Teslim edilen varsayılan, validation'da seçilen `ALS + CB` yapılandırmasıdır.
+
+[Nihai test karşılaştırması](results/hybrid_final_test_comparison.csv) · [Soğuk hedefler](results/hybrid_final_test_cold_items.csv) · [Aktivite kırılımı](results/hybrid_final_test_activity.csv) · [Tam katalog kapsamı](results/hybrid_final_test_catalog.csv)
+
+### Gülçin'e aktarılacak Git dışı dosyalar
+
+Bu dosyaları eşleşen tek veri sürümünden, listedeki dizin yapısıyla aktarın. Öneri işlevi için `train.csv` ve kullanılacak model dosyaları yeterli. Ürün ve kullanıcı kimliği eşlemeleri ile katalog meta verileri, ürünü ve kullanıcıyı uygulama tarafında çözmek için kullanılır. Validation ve test bölünmeleri değerlendirme içindir.
+
+| Konum | Dosyalar |
+|---|---|
+| `data/` | `train.csv`, `user_map.csv`, `item_map.csv`, `items.csv` |
+| `data/` değerlendirme | `val.csv`, `test.csv`, `eval_negatives.csv` |
+| `saved_models/` | `popularity.pkl` |
+| `saved_models/mf/` | `params.json`, `R.npz`, `user_factors.npy`, `item_factors.npy` |
+| `saved_models/itemknn/` | `params.json`, `R.npz`, `W.npz` |
+| `saved_models/content_based/` | `params.json`, `tfidf_items.npz`, `profiles.npz`, `vectorizer.joblib`, `dup_groups.npy` |
+
+Python ortamı için `python -m pip install -r requirements.txt` kullanın. Kayıtlı modellerin doğrulandığı sürümler Python 3.14.0, NumPy 2.5.4, SciPy 1.18.1, pandas 3.0.6, `implicit` 0.7.3, scikit-learn 1.9.1, joblib 1.6.0 ve threadpoolctl 3.7.0. CB dosyaları eksikse aynı `train.csv` ve `items.csv` ile [CB yeniden üretim adımını](#6-content-based-ve-hibrit-ön-izleme) kullanın. Teslim için tablodaki dosyalar yeterlidir. Backend ve frontend entegrasyonu Gülçin ve ekibinin sorumluluğundadır.
+
+---
+
+## 7. Veri Denetimi Bulguları
 
 - `train ∩ val`, `train ∩ test`, `val ∩ test` kullanıcı-ürün çifti kesişimi: **0 / 0 / 0**.
 - Negatiflerin kullanıcının train'inde olması: **0**.
@@ -162,6 +249,6 @@ Proje kök dizininden:
 
 ---
 
-## 7. Bilinen Sınırlamalar
+## 8. Bilinen Sınırlamalar
 
-- **`Coverage@10` Metriğinin Aday Havuzuna Bağlılığı:** `src/evaluation.py` içerisindeki `Coverage@10` hesabı, 100'lük değerlendirme aday havuzundan seçilen Top-10 listeleri üzerinden yapılmaktadır; tüm katalog (`25.610` ürün) üzerinden bağımsız tam katalog kapsaması ölçümü henüz ayrı olarak yapılmamıştır.
+- `src/evaluation.py` içindeki Coverage@10, 100 adaydan oluşturulan Top-10 listelerini kullanır. Tam katalog Coverage@10 ayrı bir ölçümdür. Mevcut ölçümler [CF karşılaştırmasında](results/mf_val_main_comparison.csv) ve [CB kapsam sonuçlarında](results/cb_full_catalog_coverage_val.csv) yer alır.
