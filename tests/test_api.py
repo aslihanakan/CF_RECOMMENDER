@@ -5,6 +5,8 @@ try:
     from fastapi.testclient import TestClient
 except Exception as e:
     print("ATLANDI: fastapi/httpx kurulu değil ->", e); sys.exit(0)
+import tempfile
+os.environ["CF_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "api_test.db")   # gerçek app.db'ye dokunma
 from api.main import app
 
 P = F = 0
@@ -32,4 +34,37 @@ with TestClient(app) as c:
     j2 = c.post("/recommendations/from-items", json={"item_idxs": [0, 10, 25], "k": 10, "games_only": False}).json()
     check(len(j2["items"]) == 10 and "item_type" in j2["items"][0], "games_only=false kabul ediliyor")
     check(c.get("/").status_code == 200, "/ -> /docs yönlendirmesi")
+
+    print("[Kimlik doğrulama ve profil]")
+    pre = c.options("/auth/login", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST",
+                                             "Access-Control-Request-Headers": "authorization,content-type"})
+    check(pre.headers.get("access-control-allow-origin") == "http://localhost:5173", "CORS: localhost:5173 izinli", str(dict(pre.headers)))
+    r = c.post("/auth/register", json={"username": "gulcin_test", "password": "gizli-sifre-1"})
+    check(r.status_code == 201 and r.json()["token"], "kayıt 201")
+    tok = r.json()["token"]; H = {"Authorization": f"Bearer {tok}"}
+    check(c.post("/auth/register", json={"username": "GULCIN_TEST", "password": "baska-sifre-1"}).status_code == 409, "aynı kullanıcı adı 409")
+    check(c.post("/auth/register", json={"username": "x", "password": "gizli-sifre-1"}).json()["detail"]["code"] == "invalid_username", "geçersiz kullanıcı adı: detail.code")
+    check(c.post("/auth/login", json={"username": "gulcin_test", "password": "yanlis-sifre"}).status_code == 401, "yanlış şifre 401")
+    check(c.get("/me").status_code == 401 and c.get("/me", headers={"Authorization": "Bearer sahte"}).status_code == 401, "/me token olmadan/sahte token 401")
+    m = c.get("/me", headers=H).json()
+    check(m["username"] == "gulcin_test" and m["has_preferences"] is False and m["limits"] == {"min": 3, "max": 5}, "/me başlangıç durumu")
+    r = c.get("/me/recommendations", headers=H)
+    check(r.status_code == 409 and r.json()["detail"]["code"] == "preferences_required", "tercih yokken öneri 409")
+    found = c.get("/items/search", params={"q": "zelda", "limit": 6}).json()["items"]
+    ids = [x["item_idx"] for x in found]
+    check(c.put("/me/preferences", headers=H, json={"item_idxs": ids[:2]}).status_code == 422, "2 oyun 422")
+    check(c.put("/me/preferences", headers=H, json={"item_idxs": ids[:6]}).status_code == 422, "6 oyun 422")
+    r = c.put("/me/preferences", headers=H, json={"item_idxs": ids[:3]})
+    check(r.status_code == 200 and r.json()["has_preferences"] and len(r.json()["preferences"]) == 3, "3 oyun kaydedildi")
+    rec = c.get("/me/recommendations?k=10", headers=H).json()
+    rids = [x["item_idx"] for x in rec["items"]]
+    check(len(rids) == 10 and not set(ids[:3]) & set(rids) and rec["based_on"] == ids[:3], "kayıtlı tercihlerden 10 öneri")
+    tok2 = c.post("/auth/login", json={"username": "gulcin_test", "password": "gizli-sifre-1"}).json()
+    check(tok2["user"]["has_preferences"] is True, "tekrar girişte has_preferences=true")
+    rec2 = c.get("/me/recommendations?k=10", headers={"Authorization": f"Bearer {tok2['token']}"}).json()
+    check([x["item_idx"] for x in rec2["items"]] == rids, "tekrar girişte aynı öneriler (form yok)")
+    c.put("/me/preferences", headers=H, json={"item_idxs": ids[3:6]})
+    rec3 = [x["item_idx"] for x in c.get("/me/recommendations?k=10", headers=H).json()["items"]]
+    check(rec3 != rids, "tercih güncellenince öneriler değişti")
+    check(c.post("/auth/logout", headers=H).status_code == 200 and c.get("/me", headers=H).status_code == 401, "çıkış sonrası token geçersiz")
 print(f"\nSONUC: {P}/{P+F} kontrol geçti."); sys.exit(0 if F == 0 else 1)
