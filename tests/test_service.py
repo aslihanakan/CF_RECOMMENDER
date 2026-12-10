@@ -77,7 +77,21 @@ check(len(mixed_users) > 0, "games_only=False aksesuar/konsol da gösterebilir",
 check("accessory" in {x["item_type"] for x in svc.search_items("controller", 10, games_only=False)}, "games_only=False aramada aksesuar bulunur")
 check(len(svc.recommend_for_user(U, 10)["items"]) == 10 and len(svc.popular_items(10)["items"]) == 10, "süzgeçle de 10 öneri döner")
 
-print("[6] Hız (ms / çağrı)")
+print("[6] Aslı'nın HybridModel'i ile tutarlılık ve CF modeli seçimi")
+h = svc.health()
+check(h["cf_model"] in ("ALS", "Item-kNN") and h["alpha"] == (0.8 if h["cf_model"] == "ALS" else 0.6), "varsayılan dondurulmuş ağırlık", str(h))
+same_user = all([x["item_idx"] for x in svc.recommend_for_user(u, 10, dedupe=False, games_only=False)["items"]]
+                == [r["item_idx"] for r in svc.hybrid.recommend_for_user(u, k=10)] for u in (5, 77, 1234, 40000))
+check(same_user, "recommend_for_user (süzgeçsiz) = HybridModel.recommend_for_user")
+same_form = [x["item_idx"] for x in svc.recommend_from_items(liked, 10, dedupe=False, games_only=False)["items"]] == \
+            [r["item_idx"] for r in svc.hybrid.recommend_from_items(liked, k=10)]
+check(same_form, "recommend_from_items (süzgeçsiz) = HybridModel.recommend_from_items")
+knn_svc = RecommenderService(D, M, cf_model="Item-kNN")
+check(knn_svc.cf_name == "Item-kNN" and knn_svc.alpha == 0.6 and len(knn_svc.recommend_from_items(liked, 10)["items"]) == 10, "cf_model='Item-kNN' (alpha=0,6) çalışıyor")
+check(RecommenderService(D, M, alpha=0.5).alpha == 0.5, "alpha elle verilebilir")
+check(raises(ValueError, RecommenderService, D, M, cf_model="SVD"), "geçersiz cf_model -> ValueError")
+
+print("[7] Hız (ms / çağrı)")
 t = time.time(); [svc.recommend_for_user(u, 10) for u in range(30, 60)]; a = (time.time()-t)/30*1000
 t = time.time(); [svc.recommend_from_items(liked, 10) for _ in range(30)]; b = (time.time()-t)/30*1000
 print(f"  recommend_for_user ~{a:.0f} ms | recommend_from_items ~{b:.0f} ms")

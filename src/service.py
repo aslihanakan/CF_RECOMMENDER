@@ -30,25 +30,35 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from src.contract import ContractAdapter
 from src.contract_cb import CBContractAdapter
 from src.data_loader import load_data
 from src.filtering import FILTERED_SCORE
 from src.item_types import classify_items
 from src.models.content_based import ContentBasedModel
-from src.models.item_knn import ItemKNNModel
 from src.models.popularity import PopularityModel
 
 SIM_THRESHOLD = 0.7        # dedupe benzerlik eşiği (ContentBasedModel ile aynı varsayılan)
 MAX_K = 100
 
 
+# CF modeli adı -> kayıtlı model klasörü (src.recommend.load_saved_adapters ile aynı adlar)
+CF_FOLDERS = {"ALS": "mf", "Item-kNN": "itemknn"}
+
+
 class RecommenderService:
+    """Öneri servisi: Aslı'nın dondurulmuş hibriti (src.recommend.HybridModel) + sunum katmanı.
+
+    cf_model="ALS" (varsayılan, ALS + CB, validation'da seçilen alpha=0,8) veya "Item-kNN" (alpha=0,6).
+    alpha=None ise src.recommend.FROZEN_HYBRID_WEIGHTS'taki değer kullanılır. use_cf=False yalnızca Content-Based çalıştırır.
+    Sunum katmanı (bu sınıf): ürün bilgisi, games_only, dedupe, arama, yedekler.
+    """
+
     def __init__(self, data_dir: str = "data", models_dir: str = "saved_models",
-                 alpha: float = 0.7, use_cf: bool = True) -> None:
-        if not 0.0 <= alpha <= 1.0:
+                 alpha: Optional[float] = None, use_cf: bool = True, cf_model: str = "ALS") -> None:
+        if cf_model not in CF_FOLDERS:
+            raise ValueError(f"cf_model {sorted(CF_FOLDERS)} değerlerinden biri olmalı.")
+        if alpha is not None and not 0.0 <= alpha <= 1.0:
             raise ValueError("alpha 0 ile 1 arasında olmalı.")
-        self.alpha = float(alpha)
         self.data_dir, self.models_dir = Path(data_dir), Path(models_dir)
 
         with contextlib.redirect_stdout(io.StringIO()):          # load_data özet yazdırıyor
@@ -73,38 +83,38 @@ class RecommenderService:
             raise FileNotFoundError(f"{pop_path} bulunamadı (saved_models/popularity.pkl gerekli).")
         if not (cb_dir / "params.json").exists():
             raise FileNotFoundError(f"{cb_dir} bulunamadı. Önce: python scripts/train_content_based.py")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.pop = PopularityModel.load(str(pop_path))
-        self.cb = ContentBasedModel.load(str(cb_dir))
 
-        kw = dict(popularity_model=self.pop, seen_matrix=self.seen, interaction_matrix=self.R,
-                  n_users=self.n_users, n_items=self.n_items)
-        self.cb_ad = CBContractAdapter(model=self.cb, **kw)
-        self.cf = None
+        self.cf_name: Optional[str] = None
+        self.hybrid = None
         self.cf_ad = None
-        knn_dir = self.models_dir / "itemknn"
-        if use_cf and (knn_dir / "params.json").exists():
-            self.cf = ItemKNNModel.load(str(knn_dir))
-            self.cf_ad = ContractAdapter(model=self.cf, **kw)
+        if use_cf and (self.models_dir / CF_FOLDERS[cf_model] / "params.json").exists():
+            from src.recommend import FROZEN_HYBRID_WEIGHTS, HybridModel, load_saved_adapters   # ALS için implicit gerekir
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.pop, self.cb_ad, adapters = load_saved_adapters(self.R, self.seen, str(self.models_dir), (cf_model,))
+            self.cf_name, self.cf_ad = cf_model, adapters[cf_model]
+            self.alpha = float(FROZEN_HYBRID_WEIGHTS[cf_model] if alpha is None else alpha)
+            self.hybrid = HybridModel(self.cf_ad, self.cb_ad, self.alpha)
+        else:
+            if use_cf:
+                warnings.warn(f"{cf_model} modeli bulunamadı ({self.models_dir / CF_FOLDERS[cf_model]}); yalnızca Content-Based çalışıyor.")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.pop = PopularityModel.load(str(pop_path))
+            self.cb_ad = CBContractAdapter(
+                model=ContentBasedModel.load(str(cb_dir)), popularity_model=self.pop, seen_matrix=self.seen,
+                interaction_matrix=self.R, n_users=self.n_users, n_items=self.n_items)
+            self.alpha = float(0.0 if alpha is None else alpha)
+        self.cb = self.cb_ad.model
 
     # ------------------------------------------------------------------ yardımcılar
     @property
     def has_cf(self) -> bool:
-        return self.cf_ad is not None
+        return self.hybrid is not None
 
     @staticmethod
     def _check_k(k) -> int:
         if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or k < 1:
             raise ValueError("k pozitif bir tam sayı olmalı.")
         return int(min(k, MAX_K))
-
-    def _blend(self, df_cf: pd.DataFrame, df_cb: pd.DataFrame) -> pd.DataFrame:
-        """Sözleşme md.7: cf_known=True -> alpha*CF + (1-alpha)*CB ; cf_known=False -> yalnızca CB."""
-        m = df_cb.merge(df_cf[["item_idx", "score"]], on="item_idx", how="left", suffixes=("_cb", "_cf"))
-        use_cf = m["cf_known"].to_numpy() & m["score_cf"].notna().to_numpy()
-        m["score"] = np.where(use_cf, self.alpha * m["score_cf"].fillna(0.0) + (1 - self.alpha) * m["score_cb"],
-                              m["score_cb"])
-        return m[["item_idx", "score"]]
 
     def _top_from_df(self, df: pd.DataFrame, k: int, dedupe: bool, games_only: bool = True) -> List[tuple]:
         vec = np.full(self.n_items, FILTERED_SCORE, dtype=np.float64)
@@ -151,11 +161,8 @@ class RecommenderService:
             return res
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            df_cb = self.cb_ad.score([uid], self._all_items, mode="live")
-            if self.has_cf:
-                df = self._blend(self.cf_ad.score([uid], self._all_items, mode="live"), df_cb)
-            else:
-                df = df_cb[["item_idx", "score"]]
+            scorer = self.hybrid if self.has_cf else self.cb_ad
+            df = scorer.score([uid], self._all_items, mode="live")[["item_idx", "score"]]
         if not self.cb.has_profile(uid):
             source = "popularity"      # train'de beğenisi yok: her iki model de popülerliğe düşer
         else:
@@ -183,12 +190,10 @@ class RecommenderService:
             return res
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            df_cb = self.cb_ad.score_from_items(valid, self._all_items)
-            if self.has_cf:
-                df = self._blend(self.cf_ad.score_from_items(valid, self._all_items), df_cb)
-            else:
-                df = df_cb[["item_idx", "score"]]
-        return {"source": "hybrid" if self.has_cf else "content_based", "warnings": notes,
+            scorer = self.hybrid if self.has_cf else self.cb_ad
+            df = scorer.score_from_items(valid, self._all_items)[["item_idx", "score"]]
+        uses_cf = self.has_cf and bool(self.cf_ad.item_cf_known[valid].any())   # seçilen oyunların hiçbiri CF'de yoksa yalnızca CB
+        return {"source": "hybrid" if uses_cf else "content_based", "warnings": notes,
                 "items": self._format(self._top_from_df(df, k, dedupe, games_only))}
 
     # ------------------------------------------------------------------ ön yüz yardımcıları
@@ -229,4 +234,4 @@ class RecommenderService:
 
     def health(self) -> Dict:
         return {"status": "ok", "n_users": int(self.n_users), "n_items": int(self.n_items),
-                "has_cf": self.has_cf, "alpha": self.alpha}
+                "has_cf": self.has_cf, "cf_model": self.cf_name, "alpha": self.alpha}
