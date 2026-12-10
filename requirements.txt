@@ -8,3 +8,5 @@ jupyter
 implicit
 joblib
 psutil
+app.db
+*.db
