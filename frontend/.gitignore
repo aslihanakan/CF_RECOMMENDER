@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+.env.local
+
+# Generated from the local dataset; do not commit data snapshots.
+public/catalog.json
